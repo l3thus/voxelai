@@ -1,0 +1,29 @@
+name: Voxel Android
+on:
+  push:
+    branches: [main]
+    paths: ['android/**', 'web/**']
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  apk:
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - name: Build and verify APK
+        run: |
+          sdkmanager "platforms;android-35" "build-tools;35.0.0"
+          bash android/build.sh
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Voxel-Android
+          path: build/Voxel.apk
+          if-no-files-found: error
