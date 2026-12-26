@@ -29,6 +29,12 @@ public final class Main extends Activity {
         bridge=new Bridge();
         web=new WebView(this);
         setContentView(web);
+        if(android.os.Build.VERSION.SDK_INT>=35)web.setOnApplyWindowInsetsListener((v,insets)->{
+            android.graphics.Insets i=insets.getInsets(android.view.WindowInsets.Type.systemBars()|
+                    android.view.WindowInsets.Type.ime()|android.view.WindowInsets.Type.displayCutout());
+            v.setPadding(i.left,i.top,i.right,i.bottom);
+            return insets;
+        });
         WebSettings settings=web.getSettings();
         settings.setJavaScriptEnabled(true);
         settings.setDomStorageEnabled(true);
@@ -64,6 +70,10 @@ public final class Main extends Activity {
                 return true;
             }
         });
+        if(state==null){
+            File[] partials=getCacheDir().listFiles((d,n)->n.startsWith("voxel")&&n.endsWith(".part"));
+            if(partials!=null)for(File f:partials)f.delete();
+        }
         web.loadUrl(HOME);
         receive(getIntent());
     }
@@ -220,6 +230,18 @@ public final class Main extends Activity {
                 if(!prefs.contains("folder"))throw new IOException("Bir klasör seç.");
                 if(op.equals("index"))return res.put("items",index()).toString();
                 if(!Uri.parse(prefs.getString("folder","")).equals(tree))throw new IOException("Klasör değişti.");
+                if(op.equals("rename")){
+                    String next=q.getString("new");
+                    String src=name.substring(0,name.lastIndexOf('/')+1);
+                    String leaf=next.substring(next.lastIndexOf('/')+1);
+                    safe(leaf);
+                    Uri old=files.get(name);
+                    if(!next.equals(src+leaf)||files.containsKey(next)||old==null||
+                            !hash(cr.openInputStream(old)).equals(q.getString("hash")))throw new IOException("Dosya değişti.");
+                    Uri changed=Objects.requireNonNull(DocumentsContract.renameDocument(cr,old,leaf));
+                    files.remove(name);files.put(next,changed);hashes.remove(name);
+                    return "{}";
+                }
                 if(op.equals("read")){
                     long offset=q.getLong("offset");
                     if(offset==0){

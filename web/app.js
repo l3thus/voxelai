@@ -67,7 +67,7 @@ function confirmBox(title,text,action,fn){
   modal(title,node("p",text),btn(action,async()=>{await fn();dialog.close();await refresh()},"primary"),btn("Vazgeç",()=>dialog.close()));
 }
 function locked(){
-  if(phone){try{localStorage.removeItem("voxelDevice")}catch{}}
+  try{localStorage.removeItem("voxelDevice");localStorage.removeItem("voxelFolderKey")}catch{}
   sessionStorage.removeItem("voxelSession");sessionStorage.removeItem("voxelPair");key="";
   stopHosting();pairing="";clearDraft();state=null;last="";
   $("conversation").replaceChildren();$("linkState").textContent=phone?"Eşleştirme bekleniyor":"Oturum kapalı";
@@ -96,7 +96,7 @@ async function pair(pin){
     const device=window.VoxelAndroid?"Voxel Android":/Android|iPhone|iPad|Windows|Macintosh|Linux/.exec(navigator.userAgent)?.[0]||"Tarayıcı";
     const reply=await VoxelLink.request(code,"pair",{pin:code,remember:true,device},"");
     if(reply.status!==200)throw Error(reply.error||"Kod geçersiz.");
-    key=reply.result.key;pairing=reply.result.secret||code;
+    key=reply.result.key;pairing=reply.result.secret||code;$("forget").hidden=false;
     if(reply.result.secret){
       try{localStorage.setItem("voxelDevice",JSON.stringify({key,pairing}))}
       catch{toast("Tarayıcı bu cihazı kaydedemedi.")}
@@ -246,7 +246,8 @@ function render(s){
 async function refresh(){
   if(!key||polling||offline||phone&&$("pair").disabled)return;
   polling=true;const current=key;
-  try{const next=await api("state");if(current===key)render(next)}
+  let next;
+  try{next=await api("state")}
   catch(err){$("status").textContent=$("threadState").textContent="Bağlantı kesildi";document.body.classList.remove("ready");
     if(phone&&key){
       if(!state)$("login").hidden=false;
@@ -254,6 +255,9 @@ async function refresh(){
       $("linkState").title=err.message;
     }}
   finally{polling=false}
+  if(current===key&&next){
+    try{render(next)}catch(err){console.error(err);toast("Arayüz güncellenemedi. Sayfayı yenile.")}
+  }
 }
 async function send(){
   if(state?.active){await api("stop");return}
@@ -482,6 +486,8 @@ on("help",()=>phone?modal("Telefon kılavuzu",node("p","Üst oka dokun, mevcut k
       if(saved?.pairing&&saved.key){pairing=saved.pairing;key=saved.key}
     }catch{}
   }
+  $("forget").hidden=!key;
+  $("forget").onclick=()=>{locked();$("forget").hidden=true};
   if(phone&&hash.has("v")&&hash.get("v")!==pairing){
     try{await pair(hash.get("v"))}catch(err){toast(err.message)}
   }else if(key&&(!phone||pairing)){
@@ -492,4 +498,5 @@ on("help",()=>phone?modal("Telefon kılavuzu",node("p","Üst oka dokun, mevcut k
   setTimeout(loop,800);
   document.addEventListener("visibilitychange",()=>{if(!document.hidden)refresh()});
   window.addEventListener("online",refresh);
+  window.addEventListener("pageshow",refresh);
 })();

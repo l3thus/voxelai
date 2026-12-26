@@ -53,13 +53,26 @@
     finally{busy=false}
   }
   async function sync(){
-    if(!native||!key||!state||!call("status").ready||busy)return;
+    if(!native||!key||!state||localStorage.getItem("voxelFolderKey")!==pairing||!call("status").ready||busy)return;
     await run(async()=>{
       const {items,device}=await api("manifest");
       const slot="voxelSync-"+device;
       const previous=new Map(JSON.parse(localStorage.getItem(slot)||"[]"));
       const remote=new Map(items.map(i=>[i.name,i]));
       const local=new Map(call("index").items.map(i=>[i.name,i]));
+      // Follow an unambiguous same-folder rename on either side.
+      for(const [name,hash] of previous){
+        const a=local.get(name),b=remote.get(name);
+        if(Boolean(a)===Boolean(b)||(a||b).hash!==hash)continue;
+        const changed=a?remote:local,other=a?local:remote;
+        const parent=p=>p.slice(0,p.lastIndexOf("/")+1);
+        const candidates=[...changed.values()].filter(i=>i.hash===hash&&!previous.has(i.name)&&!other.has(i.name)&&parent(i.name)===parent(name));
+        if(candidates.length!==1||[...previous.values()].filter(h=>h===hash).length!==1)continue;
+        const next=candidates[0].name;
+        if(a)call("rename",{name,new:next,hash});
+        else await api("renameSync",{name,new:next,hash});
+        other.delete(name);other.set(next,candidates[0]);previous.delete(name);previous.set(next,hash);
+      }
       let conflicts=0;
       for(const name of new Set([...local.keys(),...remote.keys()])){
         const a=local.get(name),b=remote.get(name),base=previous.get(name);
@@ -81,7 +94,11 @@
       label("Eşitlendi · "+new Date().toLocaleTimeString("tr-TR")+(conflicts?" · "+conflicts+" ayrı kopya":""));
     });
   }
-  window.syncNow=sync;
+  window.syncNow=()=>{
+    if(!key||!state)return;
+    localStorage.setItem("voxelFolderKey",pairing);
+    return sync();
+  };
   if(native)setInterval(()=>{if(Date.now()>next&&!document.hidden){next=Date.now()+12000;sync()}},2000);
   async function show(){
     const parts=[status];
