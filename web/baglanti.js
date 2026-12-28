@@ -1,6 +1,6 @@
 /* Voxel • Yalnız eşleştirildiğinde çalışır. QR sırrı sinyal kimliğinden ayrıdır. */
 "use strict";
-const VoxelLink=(()=>{
+function makeVoxelLink(){
   const enc=new TextEncoder(),dec=new TextDecoder(),limit=7200000;
   const encode=bytes=>{
     let s="";
@@ -9,12 +9,16 @@ const VoxelLink=(()=>{
   };
   const decode=s=>Uint8Array.from(atob(s),c=>c.charCodeAt(0));
   const error=()=>new Error("Bilgisayar bağlantısı kurulamadı. Voxel sekmesini açık tut ve ağı kontrol et.");
-  let peer,gen=0,current,opening,secret="",pending=new Map();
+  const pending=new Map();
+  let peer,gen=0,current,opening,secret="",cancelOpen,signalTimer;
   function close(){
     gen++;current=null;opening=null;secret="";
+    clearTimeout(signalTimer);
+    cancelOpen?.();cancelOpen=null;
     for(const item of pending.values())item.reject(error());
     pending.clear();
-    if(peer){peer.destroy();peer=null}
+    const old=peer;peer=null;
+    old?.destroy();
   }
   async function credentials(pin){
     if(!/^[\w-]{43}$/.test(pin))throw Error("Bilgisayardaki QR kodunu tara veya tam bağlantı kodunu yapıştır.");
@@ -26,19 +30,44 @@ const VoxelLink=(()=>{
   function openPeer(id,epoch,accept){
     return new Promise((resolve,reject)=>{
       const client=peer=new Peer(id,{host:"0.peerjs.com",port:443,secure:true,debug:0});
-      const timeout=setTimeout(()=>reject(error()),16000);
-      client.on("open",()=>{clearTimeout(timeout);resolve(client)});
-      client.on("connection",c=>accept?accept(c):c.close());
-      client.on("error",()=>{clearTimeout(timeout);reject(error())});
-      client.on("disconnected",()=>setTimeout(()=>{
-        if(gen===epoch&&client.disconnected&&!client.destroyed){
-          try{client.reconnect()}catch{client.destroy()}
-        }
-      },1800));
+      const valid=()=>gen===epoch&&client===peer;
+      const fail=()=>{if(valid())close()};
+      let opened=false;
+      cancelOpen=()=>reject(error());
+      signalTimer=setTimeout(fail,12000);
+      client.on("open",()=>{
+        if(!valid())return;
+        opened=true;clearTimeout(signalTimer);cancelOpen=null;resolve(client);
+      });
+      client.on("connection",c=>accept&&valid()?accept(c):c.close());
+      client.on("error",err=>{
+        if(!opened||err?.type==="unavailable-id")fail();
+      });
+      client.on("close",fail);
+      client.on("disconnected",()=>{
+        if(!valid())return;
+        if(!opened)return fail();
+        clearTimeout(signalTimer);
+        signalTimer=setTimeout(()=>{
+          if(!valid())return;
+          if(client.destroyed)return fail();
+          // reconnect() can return without ever producing another open event.
+          signalTimer=setTimeout(fail,9000);
+          try{if(client.disconnected)client.reconnect()}catch{fail()}
+        },1200);
+      });
     });
   }
   function transport(c,key,host,receive,ready){
     let tag="",buffer="",seq=0,next=0,read=Promise.resolve(),write=Promise.resolve();
+    let iceTimer;
+    c.on("error",()=>c.close());
+    c.on("close",()=>clearTimeout(iceTimer));
+    c.on("iceStateChanged",state=>{
+      clearTimeout(iceTimer);
+      if(state==="disconnected")iceTimer=setTimeout(()=>c.close(),4500);
+      if(state==="failed"||state==="closed")c.close();
+    });
     const packet=(iv,fromHost,n)=>({name:"AES-GCM",iv,additionalData:enc.encode(tag+"/"+Number(fromHost)+"/"+n)});
     function send(obj){
       write=write.then(async()=>{
@@ -82,7 +111,8 @@ const VoxelLink=(()=>{
     await openPeer(name,epoch,c=>{
       if(peers.size>=6||epoch!==gen){c.close();return}
       peers.add(c);
-      const timeout=setTimeout(()=>c.close(),22000);
+      const expire=()=>{peers.delete(c);c.close()};
+      const timeout=setTimeout(expire,22000);
       c.on("close",()=>{peers.delete(c);clearTimeout(timeout)});
       transport(c,key,true,async(request,send)=>{
         if(gen!==epoch||typeof request.id!=="string")throw error();
@@ -106,17 +136,17 @@ const VoxelLink=(()=>{
       if(epoch!==gen)throw error();
       return new Promise((resolve,reject)=>{
         const c=client.connect(name,{reliable:true,serialization:"raw"});
-        const timeout=setTimeout(()=>reject(error()),22000);
-        client.on("error",()=>reject(error()));
-        c.on("close",()=>{
-          clearTimeout(timeout);reject(error());
-          if(epoch===gen)close()
-        });
+        const fail=()=>{if(epoch===gen)close()};
+        const timeout=setTimeout(fail,14000);
+        cancelOpen=()=>{clearTimeout(timeout);reject(error())};
+        client.on("error",()=>{if(!current)fail()});
+        c.on("error",fail);
+        c.on("close",fail);
         transport(c,key,false,async answer=>{
-          pending.get(answer.id)?.resolve(answer);
+          if(epoch===gen)pending.get(answer.id)?.resolve(answer);
         },send=>{
           clearTimeout(timeout);
-          if(epoch===gen){current={c,send};resolve(current)}
+          if(epoch===gen){cancelOpen=null;current={c,send};resolve(current)}
         })
       });
     })();
@@ -124,16 +154,26 @@ const VoxelLink=(()=>{
   }
   async function request(pin,route,payload,auth){
     const connection=await connect(pin);
+    if(connection!==current||!connection.c.open)throw error();
     const id=crypto.randomUUID();
     let t;
     try{
       return await new Promise((resolve,reject)=>{
-        pending.set(id,{resolve,reject});
-        t=setTimeout(()=>{reject(error());close()},22000);
+        const transfer=["manifest","uploadEnd","download","attachment"].includes(route);
+        pending.set(id,{resolve,reject,transfer});
+        const expire=()=>{
+          if(connection!==current||!pending.has(id))return;
+          // A large file can still be hashing on the computer.
+          if(route==="state"&&[...pending.values()].some(p=>p.transfer)){
+            t=setTimeout(expire,9000);return;
+          }
+          close();
+        };
+        t=setTimeout(expire,transfer?180000:route==="state"?9000:22000);
         connection.send({id,route,payload,auth}).catch(err=>{reject(err);if(connection===current)close()});
       });
     }finally{clearTimeout(t);pending.delete(id)}
   }
   return {host,request,close,alive:()=>!!peer&&!peer.destroyed};
-})();
-
+}
+const VoxelLink=makeVoxelLink();

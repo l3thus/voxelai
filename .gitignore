@@ -1,0 +1,11 @@
+build/
+veri/
+*.jks
+*.p12
+*.keystore
+*.dpapi
+*.idsig
+*.log
+.env*
+*.apk
+!surumler/**/Voxel-v*.apk

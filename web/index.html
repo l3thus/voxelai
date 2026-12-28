@@ -1,16 +1,16 @@
 <!doctype html>
-<html lang="tr"><head><meta charset="utf-8"><title>Voxel · Burak Yücel</title>
-<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<html lang="tr"><head><meta charset="utf-8"><title>Voxel</title>
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, interactive-widget=resizes-content">
 <meta name="robots" content="noindex,nofollow"><meta name="referrer" content="no-referrer">
 <meta http-equiv="Content-Security-Policy" content="default-src 'self'; img-src 'self' data:; connect-src 'self' https://0.peerjs.com wss://0.peerjs.com; object-src 'none'; base-uri 'none'; form-action 'none'">
 <meta name="theme-color" content="#090714">
-<link rel="stylesheet" href="/ai/style.css?v=3"><link rel="icon" href="/ai/logo.svg">
-<script defer src="/ai/gece.js"></script><script defer src="/ai/peerjs.min.js"></script><script defer src="/ai/baglanti.js?v=3"></script><script defer src="/ai/app.js?v=3"></script><script defer src="/ai/aktar.js?v=3"></script></head>
+<link rel="stylesheet" href="/ai/style.css?v=5"><link rel="icon" href="/ai/logo.svg">
+<script defer src="/ai/gece.js"></script><script defer src="/ai/peerjs.min.js"></script><script defer src="/ai/baglanti.js?v=5"></script><script defer src="/ai/app.js?v=5"></script><script defer src="/ai/aktar.js?v=5"></script></head>
 <body class="mobile"><canvas id="night" aria-hidden="true"></canvas>
 <div id="login" hidden><form id="pinForm" class="sheet">
-<h1>VOXEL</h1><div class="status"><i class="dot"></i><span id="linkState">Eşleştirme bekleniyor</span></div>
+<h1>VOXEL</h1><div class="status" id="linkState" role="status">Eşleştirme bekleniyor</div>
 <pre aria-hidden="true" class="owlArt">  ,___,  
- ( O,O ) 
+ ( <b class="eyes"><i></i>,<i></i></b> ) 
  /)   (\ 
   "   "  </pre>
 <h2>Bilgisayarına bağlan</h2>
@@ -29,13 +29,13 @@
 <button class="pc" id="connect"><span data-i="phone"></span><span id="phoneLabel">Telefon</span></button></nav></header>
 <main>
 <div id="welcome">
-<div id="skyTitle"><h1>VOXEL</h1><div class="status"><i class="dot"></i><span id="status">Başlatılıyor</span></div></div>
+<div id="skyTitle"><h1>VOXEL</h1></div>
 <div id="hub">
 <div id="leftWing" class="wing"></div>
 <button id="owl" aria-label="Voxel kısayollarını aç" aria-expanded="false">
 <span class="orbits"></span><span class="innerRing"></span><span class="spark">✦</span>
 <span id="face" aria-hidden="true">  ,___,  
- ( <b id="eyes">O,O</b> ) 
+ ( <b class="eyes"><i></i>,<i></i></b> ) 
  /)   (\ 
   "   "  </span></button>
 <div id="rightWing" class="wing"></div>
@@ -52,8 +52,8 @@
 <div class="row"><button id="no">Vazgeç</button><button class="primary" id="yes">Kaydet</button></div></div>
 </div></section>
 <div class="composer">
-<div id="clips"><button id="fileChip" hidden></button><button id="photoChip" hidden>Görsel ×</button></div>
-<div class="row"><button id="attach" title="Dosya ekle" aria-label="Dosya ekle" data-i="plus"></button>
+<div id="clips"><button id="fileChip" hidden></button></div>
+<div class="row"><button id="attach" title="Cihazdan dosya ekle" aria-label="Cihazdan dosya ekle" data-i="plus"></button>
 <textarea id="text" rows="1" placeholder="Voxel’e bir görev yaz…" aria-label="Mesaj" maxlength="6500"></textarea>
 <button id="mode" title="Assistant / Coder"><span data-i="code" id="modeIcon"></span><span id="modeCaption">Assistant</span></button>
 <button class="primary" id="send" aria-label="Gönder" data-i="send"></button></div></div>
@@ -71,6 +71,6 @@
 <div id="extras" hidden><button id="chat"></button><button id="agent"></button><button id="fix"></button><button id="make"></button><button id="plan"></button></div>
 </div>
 <dialog id="modal"><div class="row"><h2 id="title"></h2><button class="close" aria-label="Kapat">×</button></div><div id="body"></div></dialog>
-<input id="upload" type="file" hidden><input id="photo" type="file" accept="image/png,image/jpeg,image/webp" hidden>
+<input id="upload" type="file" hidden>
 <div id="toast" role="alert" hidden></div>
 </body></html>

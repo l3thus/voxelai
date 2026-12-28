@@ -35,7 +35,7 @@ const dialog=$("modal"),body=$("body"),field=$("text");
 const hash=new URLSearchParams(location.hash.slice(1));
 history.replaceState(null,"",location.pathname);
 let key=sessionStorage.getItem("voxelSession"),state,agent=false,attached="",last="",timer,polling=false,offline=false,transmitting=false;
-let photo="",showHub=false,expanded=false;
+let showHub=false,expanded=false;
 const phone=true;
 let pairing=phone?(sessionStorage.getItem("voxelPair")||""):"";
 function stopHosting(){VoxelLink.close()}
@@ -67,6 +67,8 @@ function confirmBox(title,text,action,fn){
   modal(title,node("p",text),btn(action,async()=>{await fn();dialog.close();await refresh()},"primary"),btn("Vazgeç",()=>dialog.close()));
 }
 function locked(){
+  window.voxelDisconnected?.();
+  owlState(false,"Bağlantı bekleniyor");
   try{localStorage.removeItem("voxelDevice");localStorage.removeItem("voxelFolderKey")}catch{}
   sessionStorage.removeItem("voxelSession");sessionStorage.removeItem("voxelPair");key="";
   stopHosting();pairing="";clearDraft();state=null;last="";
@@ -78,6 +80,7 @@ function locked(){
   }
 }
 async function api(path,data={}){
+  if(sleeping&&limited())throw Error("Mobil veri tasarrufu açık. Bağlanmak için ekrana dokun.");
   let res;
   if(state?.project&&["read","files","send","select","upload","undo","new","backup"].includes(path))data={...data,project:state.project};
   if(phone){
@@ -91,6 +94,7 @@ async function api(path,data={}){
 }
 async function pair(pin){
   const code=pin.split("#v=").pop().trim();
+  $("pin").value=code;
   $("login").hidden=false;$("pair").disabled=true;$("linkState").textContent="Bilgisayar aranıyor…";
   try{
     const device=window.VoxelAndroid?"Voxel Android":/Android|iPhone|iPad|Windows|Macintosh|Linux/.exec(navigator.userAgent)?.[0]||"Tarayıcı";
@@ -119,10 +123,13 @@ document.addEventListener("pointerdown",e=>{
   if(!e.target.closest(".dock"))document.querySelectorAll(".dock").forEach(d=>d.classList.remove("open"));
   if(!e.target.closest("#hub"))expand(false);
 });
+let media="";
 function select(name){
+  media="";
   attached=name;$("fileChip").hidden=!name;$("fileChip").textContent=name+"   ×";
   dialog.close();field.focus();
 }
+let modeRequest=0,modePending=false;
 function mode(value,notify=true){
   agent=!!value;
   const name=agent?"Coder":"Assistant";
@@ -133,11 +140,17 @@ function mode(value,notify=true){
   icon($("modeIcon"),agent?"code":"bubble");
   field.placeholder=agent?"Kodlama görevi yaz…":"Mesaj yaz…";
   if(notify&&state?.mode&&state.mode!==name.toLowerCase()){
-    state.mode=name.toLowerCase();
-    api("mode",{mode:state.mode}).catch(err=>toast(err.message));
+    const requested=name.toLowerCase(),seq=++modeRequest;
+    modePending=true;
+    state.mode=requested;
+    api("mode",{mode:requested}).catch(err=>{
+      if(seq===modeRequest)toast(err.message);
+    }).finally(()=>{
+      if(seq===modeRequest){modePending=false;refresh()}
+    });
   }
 }
-on("chat",()=>mode(false));on("agent",()=>mode(true));on("fileChip",()=>select(""));
+on("chat",()=>mode(false));on("agent",()=>mode(true));
 function saveBlob(filename,text){
   const url=URL.createObjectURL(new Blob([text],{type:"text/plain;charset=utf-8"}));
   const a=node("a");a.href=url;a.download=filename.split("/").pop();a.click();
@@ -183,7 +196,7 @@ function approve(p){
   if(!p)return;
   const run=p.kind!=="write";
   $("approval").classList.toggle("risk",run);
-  $("action").textContent=({receive:"DOSYA AL",rename:"YENİDEN ADLANDIR",run:"PYTHON ÇALIŞTIRMA İZNİ",view:"PENCERE GÖRÜNTÜSÜ",desktop:"MASAÜSTÜ İŞLEMİ",terminal:"TERMİNAL İZNİ"})[p.kind]||"DEĞİŞİKLİK ÖNERİSİ";
+  $("action").textContent=({gemini:"GEMINI KULLANIM ONAYI",receive:"DOSYA AL",rename:"YENİDEN ADLANDIR",run:"PYTHON ÇALIŞTIRMA İZNİ",view:"PENCERE GÖRÜNTÜSÜ",desktop:"MASAÜSTÜ İŞLEMİ",terminal:"TERMİNAL İZNİ"})[p.kind]||"DEĞİŞİKLİK ÖNERİSİ";
   const canvas=$("preview");canvas.hidden=!p.image;
   if(p.image){
     const img=new Image();
@@ -199,35 +212,44 @@ function approve(p){
   const block=$("diff");block.replaceChildren();
   if(run)block.textContent=p.diff;
   else p.diff.split("\n").forEach(l=>block.append(node("div",l||" ",l.startsWith("+")?"add":l.startsWith("-")?"del":"")));
-  $("yes").textContent=({receive:"Kopyala",rename:"Adı değiştir",view:"Pencereyi göster",desktop:"İşlemi uygula",write:"Onayla ve kaydet"})[p.kind]||"Güveniyorum, çalıştır";
+  $("yes").textContent=({gemini:"Gemini ile özetle",receive:"Kopyala",rename:"Adı değiştir",view:"Pencereyi göster",desktop:"İşlemi uygula",write:"Onayla ve kaydet"})[p.kind]||"Güveniyorum, çalıştır";
   for(const id of ["yes","no"])on(id,async()=>{await api("decide",{id:p.id,allow:id==="yes"});$("approval").hidden=true;await refresh()});
+}
+function owlState(ready,label){
+  const owl=$("owl");
+  owl.dataset.state=ready?"ready":"waiting";
+  owl.title=label;
+  owl.setAttribute("aria-label","Voxel kısayollarını aç · "+label);
 }
 function render(s){
   const old=state;
   const changed=state?.root!==s.root||state?.project!==s.project;
   const focusChanged=state?.windows?.length!==s.windows?.length;
   state=s;
+  if(s.active&&!old?.active)schedulePoll(limited()?1800:600);
+  window.voxelTransferState?.(s.transferVersion);
   $("login").hidden=true;$("layout").hidden=false;
-  document.body.classList.toggle("mobile",phone);document.body.classList.toggle("ready",s.ready);
-  $("status").textContent=s.status;
-  $("threadState").textContent=s.speed?s.speed.toLocaleString("tr-TR")+" token/sn":s.status;
+  document.body.classList.toggle("mobile",phone);
+  owlState(s.ready&&!s.active,s.active?s.phase:s.status);
+  $("threadState").textContent=s.speed?s.speed.toLocaleString("tr-TR")+" token/sn":s.status==="Hazır"?"":s.status;
   $("backupLabel").textContent=s.sync?.error?"Yedek bekliyor":s.sync?.pending?"Yedekleniyor":s.sync?.time?"Yedek · "+s.sync.time:"Yedekler";
   $("mode").disabled=s.active;
   $("root").textContent=$("crumb").textContent=s.root.split(/[\\\/]/).pop();$("root").title=s.root;
-  $("send").disabled=(!s.ready&&!s.active)||transmitting;
+  $("send").disabled=(!s.ready&&!s.active)||transmitting||uploading;
   $("send").setAttribute("aria-label",s.active?"Durdur":"Gönder");
   icon($("send"),s.active?"stop":"send");
-  for(const id of ["fresh","choose","attach","agent","chat"])$(id).disabled=s.active;
+  for(const id of ["fresh","choose","attach","agent","chat"])$(id).disabled=s.active||uploading;
   $("undo").disabled=s.active||!s.canUndo;
   $("working").hidden=!s.active||!!s.pending;$("phase").textContent=s.phase;
   if(changed){
     clearDraft();
   }
-  if(changed||focusChanged||old?.mode!==s.mode)mode(s.mode?s.mode==="coder":agent,false);
+  if(!modePending&&(changed||focusChanged||old?.mode!==s.mode||!!s.mode&&agent!==(s.mode==="coder")))
+    mode(s.mode?s.mode==="coder":agent,false);
   if(s.pending||s.active)showHub=false;
   if(!s.messages.length)showHub=false;
   view();
-  const mark=JSON.stringify([s.messages,s.pending?.id,s.active]);
+  const mark=JSON.stringify([s.messageVersion||s.messages,s.pending?.id,s.active]);
   if(mark!==last){
 
     const area=$("scroll"),list=$("conversation"),top=area.scrollTop;
@@ -244,14 +266,21 @@ function render(s){
   }
 }
 async function refresh(){
-  if(!key||polling||offline||phone&&$("pair").disabled)return;
+  if(sleeping||!key||polling||offline||phone&&$("pair").disabled)return;
   polling=true;const current=key;
   let next;
-  try{next=await api("state")}
-  catch(err){$("status").textContent=$("threadState").textContent="Bağlantı kesildi";document.body.classList.remove("ready");
+  try{
+    next=await api("state",{messageVersion:state?.messageVersion,network:window.VoxelAndroid?.transport?.()});
+    if(!next.messages&&state&&next.messageVersion===state.messageVersion)next.messages=state.messages;
+  }
+  catch(err){
+    if(current!==key)return;
+    owlState(false,"Bağlantı kesildi");
+    $("threadState").textContent="Bağlantı kesildi";
+    $("send").disabled=true;
     if(phone&&key){
       if(!state)$("login").hidden=false;
-      $("linkState").textContent=$("status").textContent=$("threadState").textContent="Yeniden bağlanılıyor…";
+      $("linkState").textContent=$("threadState").textContent="Yeniden bağlanılıyor…";
       $("linkState").title=err.message;
     }}
   finally{polling=false}
@@ -261,10 +290,10 @@ async function refresh(){
 }
 async function send(){
   if(state?.active){await api("stop");return}
-  if(!field.value.trim()||transmitting)return;
+  if(!field.value.trim()||transmitting||uploading)return;
   transmitting=true;$("send").disabled=true;
   try{
-    resume();await api("send",{text:field.value.trim(),file:attached,agent:true,mode:agent?"coder":"assistant",image:photo});photo="";$("photoChip").hidden=true;
+    resume();await api("send",{text:field.value.trim(),file:attached,media,agent,mode:agent?"coder":"assistant"});media="";
     field.value="";field.style.height="";attached="";$("fileChip").hidden=true;
   }finally{transmitting=false;await refresh()}
 }
@@ -273,10 +302,31 @@ field.onkeydown=handle(async e=>{if(e.key==="Enter"&&!e.shiftKey&&!e.isComposing
   e.preventDefault();if(!state?.active)await send();
 }});
 field.oninput=()=>{field.style.height="auto";field.style.height=Math.max(38,field.scrollHeight)+"px"};
+if(window.visualViewport){
+  const viewport=window.visualViewport,bar=document.querySelector(".composer");
+  function placeComposer(){
+    const focused=document.activeElement===field;
+    document.body.classList.toggle("typing",focused);
+    const gap=focused?Math.max(0,innerHeight-viewport.height-viewport.offsetTop):0;
+    const css=document.body.style;
+    css.setProperty("--keyboard-gap",gap+"px");
+    css.setProperty("--visible-height",viewport.height+"px");
+    css.setProperty("--composer-size",bar.offsetHeight+"px");
+  }
+  field.addEventListener("focus",placeComposer);
+  field.addEventListener("blur",()=>requestAnimationFrame(placeComposer));
+  $("send").addEventListener("pointerdown",e=>{
+    if(document.activeElement===field)e.preventDefault();
+  });
+  viewport.addEventListener("resize",placeComposer);
+  viewport.addEventListener("scroll",placeComposer);
+  window.addEventListener("resize",placeComposer);
+  if(window.ResizeObserver)new ResizeObserver(placeComposer).observe(bar);
+}
 function draft(msg,work){
   mode(work);field.value=msg;field.oninput();field.focus();
 }
-on("fix",()=>phone?$("upload").click():draft(state.demo?"hesap.py içindeki toplama hatasını düzelt ve test_hesap.py dosyasını çalıştır.":"Bu projeyi incele. Ne işe yaradığını ve nereden başlamam gerektiğini sade şekilde açıkla. Dosya değiştirme.",true));
+on("fix",()=>phone?pickFile():draft(state.demo?"hesap.py içindeki toplama hatasını düzelt ve test_hesap.py dosyasını çalıştır.":"Bu projeyi incele. Ne işe yaradığını ve nereden başlamam gerektiğini sade şekilde açıkla. Dosya değiştirme.",true));
 on("make",()=>draft("notlar.txt adında bir dosya oluştur. Python öğrenmek için üç günlük kısa bir plan yaz.",true));
 on("plan",()=>draft("Yarın için bir çalışma planı hazırlayalım. Önce kaç saatim olduğunu ve hedefimi sor.",false));
 on("fresh",async()=>{menuOff();if(!state.messages.length){clearDraft();select("");mode(false);return}confirmBox("Yeni sohbet","Bu oturumdaki mesajlar temizlenir. Kaydettiğin dosyalar kalır.","Yeni sohbet",async()=>{await api("new");clearDraft();select("");mode(false)})});
@@ -296,28 +346,70 @@ async function fileList(){
     if(match.length>100)list.append(node("p","İlk 100 sonuç gösteriliyor. Aramayı daralt."));
   }
   input.oninput=filter;filter();
-  modal("Dosyalar",btn("Cihazdan kopya ekle",()=>$("upload").click(),"primary"),node("p","UTF-8 metin ve kod dosyaları · en fazla 200 KB"),input,list);
+  modal("Proje • "+state.root,btn("Dosyalara dön",mediaList),node("p","Bu klasörde düzenlenebilen metin ve kod dosyaları · 1 MB’a kadar"),input,list);
 }
-on("list",fileList);on("attach",()=>modal("Göreve ekle",btn("Projeden dosya seç",fileList),btn("Cihazdan metin veya kod ekle",()=>$("upload").click()),btn("Ekran görüntüsü veya resim",pickPhoto)));
-on("photoChip",()=>{photo="";$("photoChip").hidden=true});
-$("photo").onchange=handle(async()=>{
-  const f=$("photo").files[0];$("photo").value="";if(!f)return;
-  if(f.size>3300000)throw new Error("En fazla 3,3 MB boyutunda görsel seç.");
-  const data=await new Promise((resolve,reject)=>{const r=new FileReader();r.onload=()=>resolve(r.result);r.onerror=reject;r.readAsDataURL(f)});
-  photo=data;$("photoChip").hidden=false;dialog.close();field.focus()
+function attachMedia(name){
+  select(name);media=name;attached="";
+}
+async function mediaList(){
+  const list=node("div");
+  modal("Dosyalar",btn("Cihazdan dosya ekle",pickFile,"primary"),btn("Proje • "+state.root,fileList),node("small","Bilgisayarla paylaşılan dosyalar"),list);
+  const {items}=await api("manifest");
+  for(const i of items){
+    const row=node("div","","section");
+    row.append(node("strong",i.name),btn("Mesaja ekle",()=>attachMedia(i.name)));
+    list.append(row);
+  }
+  if(!items.length)list.append(node("p","Henüz dosya yok."));
+}
+on("list",mediaList);
+let uploading=false, cancelUpload=false;
+function pickFile(){
+  if(uploading||transmitting||state?.active)return;
+  $("upload").click();
+}
+on("attach",pickFile);
+on("fileChip",()=>{
+  if(uploading){cancelUpload=true;return}
+  select("");
 });
-function pickPhoto(){if(!state.vision)throw Error("Bu oturumda görsel motor yüklenemedi.");$("photo").click()}
-
 $("upload").onchange=handle(async()=>{
-  const f=$("upload").files[0];$("upload").value="";if(!f)return;
-  if(f.size>200000)throw new Error("En fazla 200 KB boyutunda metin ekle.");
-  const text=new TextDecoder("utf-8",{fatal:true}).decode(await f.arrayBuffer());
-  confirmBox("Kopya eklensin mi?",f.name+" dosyasının kopyası bilgisayardaki "+state.root+" klasörüne kaydedilecek. Gizli bilgi içermediğini kontrol et.","Kopya ekle",async()=>{
-    select((await api("upload",{name:f.name,text})).name);toast("Dosya mesaja eklendi.");
-  });
+  const file=$("upload").files[0];$("upload").value="";
+  if(!file||uploading||transmitting||state?.active)return;
+  const previous=media||attached,chip=$("fileChip"),owner=key;
+  dialog.close();menuOff();
+  uploading=true;cancelUpload=false;
+  $("attach").disabled=$("send").disabled=true;
+  chip.hidden=false;chip.textContent=file.name+" · %0 ×";
+  async function transfer(op,data){
+    if(owner!==key||cancelUpload)throw Error("Dosya ekleme iptal edildi.");
+    return api("attachment",{op,...data});
+  }
+  try{
+    const {id,chunk}=await transfer("uploadStart",{name:file.name,size:file.size});
+    for(let offset=0;offset<file.size;){
+      const bytes=new Uint8Array(await file.slice(offset,offset+chunk).arrayBuffer());
+      let data="";
+      for(let i=0;i<bytes.length;i+=24576)data+=btoa(String.fromCharCode(...bytes.subarray(i,i+24576)));
+      offset=(await transfer("uploadPart",{id,offset,data})).offset;
+      chip.textContent=file.name+" · %"+Math.round(100*offset/file.size)+" ×";
+    }
+    const {name}=await transfer("uploadEnd",{id});
+    if(owner!==key||cancelUpload)throw Error("Dosya ekleme iptal edildi.");
+    attachMedia(name);
+    if(name.endsWith(".bin"))toast("Metin okunabilir. Diğer ikili dosyalar için yalnız dosya bilgisi gösterilir.");
+  }catch(err){
+    chip.hidden=!previous;chip.textContent=previous+"   ×";
+    throw err;
+  }finally{
+    uploading=false;$("attach").disabled=!!state?.active;
+    $("send").disabled=!state?.ready&&!state?.active;
+  }
 });
 function view(){
   const home=!state?.messages?.length||showHub;
+  document.body.classList.toggle("in-chat",!home);
+  $("south").hidden=!home;
   $("welcome").hidden=!home;$("thread").hidden=home;
 }
 let collapse;
@@ -351,11 +443,6 @@ document.addEventListener("pointermove",e=>{
   document.body.classList.toggle("lookLeft",e.clientX<innerWidth*.41);
   document.body.classList.toggle("lookRight",e.clientX>innerWidth*.59);
 });
-setInterval(()=>{
-  if(!document.hidden&&!$("welcome").hidden){
-    $("eyes").textContent="−,−";setTimeout(()=>$("eyes").textContent="O,O",130)
-  }
-},4900);
 on("mode",()=>mode(!agent));
 document.addEventListener("keydown",e=>{
   if(dialog.open||$("layout").hidden)return;
@@ -365,10 +452,10 @@ document.addEventListener("keydown",e=>{
 });
 const commands={
   choose:["Projeler","folder"],list:["Dosyalar","files"],fresh:["Yeni sohbet","plus"],
-  chat:["Assistant","bubble"],agent:["Coder","code"],picture:["Görsel ekle","image"],
+  chat:["Assistant","bubble"],agent:["Coder","code"],picture:["Dosya ekle","plus"],
   undo:["Geri al","undo"],backups:["Yedekler","cloud"],custom:["Özelleştir","grid"],
   settings:["Ayarlar","settings"],plan:["Plan yap","sun"],make:["Dosya oluştur","edit"],
-  fix:[phone?"Kod yükle":"Projeyi incele","code"],prompt:["Kendi görevim","edit"]
+  fix:[phone?"Dosya ekle":"Projeyi incele","code"],prompt:["Kendi görevim","edit"]
 };
 if(!phone)Object.assign(commands,{terminal:["Terminal","terminal"],desktop:["Masaüstü","monitor"],
   mini:["Mini Voxel","mini"],learn:["Eğitim","book"],connect:["Telefon","phone"]});
@@ -387,7 +474,7 @@ function drawMenu(){
     const [caption,symbol]=commands[id];
     const button=btn("",()=>{
       resume();
-      if(id==="picture")return pickPhoto();
+      if(id==="picture")return pickFile();
       if(id==="prompt")return draft(prompt,true);
       if($(id).disabled)return toast(id==="undo"?"Geri alınabilecek bir kayıt yok.":"Önce etkin görevi tamamla.");
       $(id).click();
@@ -434,7 +521,8 @@ function syncText(item){
   return out.join("   /   ");
 }
 function clearDraft(){
-  field.value="";field.oninput();photo="";attached="";$("photoChip").hidden=$("fileChip").hidden=true;
+  media="";
+  field.value="";field.oninput();attached="";$("fileChip").hidden=true;
 }
 async function projectList(){
   const {items,current}=await api("projects"),parts=[];
@@ -476,9 +564,52 @@ on("settings",()=>{
   parts.push(btn("Projeleri yönet",projectList));
   modal("Ayarlar",...parts)
 });
-on("help",()=>phone?modal("Telefon kılavuzu",node("p","Üst oka dokun, mevcut klasörün adına bas ve bilgisayardan paylaştığın projeyi seç. Dosyalar’dan kodu açıp mesaja ekleyebilirsin. Kaydetmeden önce değişiklikleri incele."),node("p","Terminal, fare ve klavye yalnız bilgisayarda kullanılabilir. Bilgisayar açık, Voxel çalışır ve bilgisayardaki eşleştirme sekmesi açık olmalı."),btn("Proje seç",projectList,"primary")):openPlace("help"));
+on("help",()=>phone?modal("Telefon kılavuzu",node("p","Üst oka dokun, mevcut klasörün adına bas ve bilgisayardan paylaştığın projeyi seç. + ile telefonundan dosya ekle. Dosyalar’da aktarılan dosyalar ve proje kodu var. Kaydetmeden önce değişiklikleri incele."),node("p","PC erişimini bilgisayardaki Cihazlar menüsü yönetir. Bilgisayar açık, Voxel çalışır ve bilgisayardaki eşleştirme sekmesi açık olmalı."),btn("Proje seç",projectList,"primary")):openPlace("help"));
 
-;
+let hiddenAt=0,wakeTimer,sleeping=false,loopTimer,lastInput=Date.now();
+const limited=()=>window.VoxelAndroid?.autoSyncAllowed?.()===false||window.VoxelAndroid?.transport?.()==="cellular";
+window.voxelSleep=()=>{
+  sleeping=true;
+  clearTimeout(wakeTimer);
+  VoxelLink.close();
+};
+window.voxelForeground=()=>{if(sleeping&&!document.hidden)wake(true)};
+function userActive(){
+  lastInput=Date.now();
+  if(sleeping&&!document.hidden)wake(false);
+}
+document.addEventListener("pointerdown",userActive,true);
+document.addEventListener("keydown",userActive,true);
+function wake(reconnect=false){
+  if(document.hidden&&(limited()||sleeping)){window.voxelSleep();return}
+  sleeping=false;
+  lastInput=Date.now();
+  if(!key||$("pair").disabled)return;
+  if(reconnect){
+    VoxelLink.close();
+    owlState(false,"Yeniden bağlanılıyor…");
+  }
+  window.voxelResume?.();
+  clearTimeout(wakeTimer);
+  wakeTimer=setTimeout(refresh,120);
+}
+document.addEventListener("visibilitychange",()=>{
+  if(document.hidden){
+    hiddenAt=Date.now();
+    if(limited()||window.VoxelAndroid?.backgroundEnabled?.()===false)window.voxelSleep();
+    return
+  }
+  wake(!!hiddenAt&&Date.now()-hiddenAt>8000);
+  hiddenAt=0;
+});
+window.addEventListener("pageshow",e=>wake(e.persisted));
+window.addEventListener("online",()=>wake(true));
+window.addEventListener("voxel-network",()=>wake(true));
+window.addEventListener("offline",()=>{
+  VoxelLink.close();owlState(false,"Ağ bağlantısı yok");
+  $("threadState").textContent="Ağ bağlantısı yok";
+  $("send").disabled=true;
+});
 (async()=>{
   if(phone){
     try{
@@ -494,9 +625,16 @@ on("help",()=>phone?modal("Telefon kılavuzu",node("p","Üst oka dokun, mevcut k
     if(phone){$("login").hidden=false;$("linkState").textContent="Yeniden bağlanılıyor…"}
     sessionStorage.setItem("voxelSession",key);await refresh()
   }else locked();
-  const loop=async()=>{await refresh();setTimeout(loop,state?.active?600:1900)};
-  setTimeout(loop,800);
-  document.addEventListener("visibilitychange",()=>{if(!document.hidden)refresh()});
-  window.addEventListener("online",refresh);
-  window.addEventListener("pageshow",refresh);
+  schedulePoll(800);
 })();
+function schedulePoll(delay){
+  clearTimeout(loopTimer);
+  loopTimer=setTimeout(async()=>{
+    if(!sleeping&&limited()&&!state?.active&&!transmitting&&!uploading&&!window.voxelTransferring?.()&&Date.now()-lastInput>=60000){
+      window.voxelSleep();
+      $("threadState").textContent="Veri tasarrufu · Dokununca bağlanır";
+    }
+    if(!sleeping&&!document.hidden&&navigator.onLine!==false)await refresh();
+    schedulePoll(state?.active?(limited()?1800:600):(limited()?30000:1900));
+  },delay);
+}

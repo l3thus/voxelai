@@ -2,64 +2,110 @@
 // Her eşleşmenin kendi alanı var. Dosyalar tek tek ve parça parça taşınır.
 (()=>{
   const native=window.VoxelAndroid;
+  const autoAllowed=()=>native?.autoSyncAllowed?.()??(!native?.transport||native.transport()==="wifi");
+  let automatic=false;
   const bytes=data=>Uint8Array.from(atob(data),c=>c.charCodeAt(0));
   const encode=buf=>{
     let result="";
     for(let i=0;i<buf.length;i+=24576)result+=btoa(String.fromCharCode(...buf.subarray(i,i+24576)));
     return result;
   };
-  function call(op,data={}){
-    const result=JSON.parse(native.call(JSON.stringify({op,...data})));
+  const callbacks=new Map();
+  let serial=0,folderId,owner;
+  window.voxelReply=(id,json)=>{
+    callbacks.get(id)?.(json);
+    callbacks.delete(id);
+  };
+  function checkOwner(){
+    if(owner&&(!key||pairing!==owner||localStorage.getItem("voxelFolderKey")!==owner))
+      throw Error("Eşleşme değişti. Eşitleme durduruldu.");
+  }
+  async function call(op,data={}){
+    checkOwner();
+    const raw=JSON.stringify({op,folderId,...data});
+    const json=await new Promise(resolve=>{
+      callbacks.set(++serial,resolve);
+      native.request(serial,raw);
+    });
+    checkOwner();
+    const result=JSON.parse(json);
     if(result.error)throw Error(result.error);
     return result;
   }
-  let busy=false,summary="",next=0;
+  async function transfer(route,data){
+    if(automatic&&!autoAllowed())throw Error("Otomatik eşitleme Wi-Fi bekliyor.");
+    checkOwner();
+    const result=await api(route,data);
+    checkOwner();
+    return result;
+  }
+  let busy=false,summary="",next=0,lastVersion=null,checking=false;
+  window.voxelTransferring=()=>busy;
+  const paired=()=>native&&key&&pairing&&localStorage.getItem("voxelFolderKey")===pairing;
   const status=node("p");
   const label=text=>{summary=text;status.textContent=text};
   async function upload(file,name,base="",fromNative=false){
-    const {id,chunk}=await api("uploadStart",{name,size:file.size,base,hash:fromNative?file.hash:null});
-    for(let offset=0;offset<file.size;){
-      const data=fromNative?call("read",{name:file.name,offset,size:file.size}).data:
+    const {id,chunk,offset:start=0}=await transfer("uploadStart",{name,size:file.size,base,hash:fromNative?file.hash:null,resume:fromNative});
+    for(let offset=start;offset<file.size;){
+      const data=fromNative?(await call("read",{name:file.name,offset,size:file.size})).data:
         encode(new Uint8Array(await file.slice(offset,offset+chunk).arrayBuffer()));
       if(!data)throw Error("Dosya aktarım sırasında değişti.");
-      offset=(await api("uploadPart",{id,offset,data})).offset;
+      offset=(await transfer("uploadPart",{id,offset,data})).offset;
       label(name+" · %"+Math.floor(offset*100/file.size));
     }
-    return (await api("uploadEnd",{id})).hash;
+    return (await transfer("uploadEnd",{id})).hash;
   }
-  async function download(item,base="",toNative=false){
+  async function download(item,base="",toNative=false,saveAs=false){
     const {name,hash,size}=item,chunks=[];
-    if(toNative)call("start",{name});
-    for(let offset=0;offset<size;){
-      const {data}=await api("download",{name,hash,offset});
+    label("İndiriliyor · "+name);
+    const start=toNative?(await call("start",{name,size,hash,saveAs})).offset:0;
+    for(let offset=start;offset<size;){
+      const {data}=await transfer("download",{name,hash,offset});
       if(!data)throw Error("Aktarım yarıda kaldı.");
-      if(toNative)call("part",{name,data,offset});
+      if(toNative)await call("part",{name,data,offset,saveAs});
       else chunks.push(bytes(data));
       offset+=data.length*3/4-(data.endsWith("==")?2:data.endsWith("=")?1:0);
       label(name+" · %"+Math.floor(offset*100/size));
     }
-    if(toNative)call("finish",{name,hash,base});
+    if(toNative)await call("finish",{name,hash,base,saveAs});
     else{
       const a=node("a");a.href=URL.createObjectURL(new Blob(chunks,{type:"application/octet-stream"}));
       a.download=name.split("/").pop();a.click();
       setTimeout(()=>URL.revokeObjectURL(a.href),30000);
     }
-    label("Aktarıldı · "+name);
+    label((saveAs?"Kaydetme konumunu seç · ":"Aktarıldı · ")+name);
   }
   async function run(fn){
-    if(busy)return;
+    if(busy){toast("Aktarım sürüyor. Bitince tekrar dene.");return}
     busy=true;
     try{await fn()}catch(err){label(err.message);if(dialog.open)toast(err.message)}
-    finally{busy=false}
+    finally{busy=false;owner=null;automatic=false}
   }
-  async function sync(){
-    if(!native||!key||!state||localStorage.getItem("voxelFolderKey")!==pairing||!call("status").ready||busy)return;
+  async function acknowledge(item){
+    if(!item.ticket)return;
+    // Geçici kopyayı değil, klasöre kaydedilen son dosyayı cihazdan yeniden oku.
+    const {name,ticket}=item;
+    const verified=await call("verify",{name});
+    if(verified.hash!==item.hash||verified.size!==item.size)throw Error("Telefondaki kopya doğrulanamadı.");
+    const result=await transfer("receipt",{name,ticket,hash:verified.hash,size:verified.size});
+    if(!result.ok)throw Error("Bilgisayar teslimi doğrulayamadı.");
+  }
+  async function sync(manual=false){
+    if(!native||!key||!state||busy)return;
+    if(manual!==true&&!autoAllowed()){label("Otomatik eşitleme Wi-Fi bekliyor.");return}
+    if(localStorage.getItem("voxelFolderKey")!==pairing){label("Önce eşitleme klasörünü seç.");return}
     await run(async()=>{
-      const {items,device}=await api("manifest");
-      const slot="voxelSync-"+device;
+      owner=pairing;
+      automatic=manual!==true;
+      const info=await call("status");
+      if(!info.ready)throw Error("Önce eşitleme klasörünü seç.");
+      native.connected?.();
+      folderId=info.folderId;
+      const {items,device}=await transfer("manifest");
+      const slot="voxelSync-"+device+(folderId==="legacy"?"":"-"+folderId);
       const previous=new Map(JSON.parse(localStorage.getItem(slot)||"[]"));
       const remote=new Map(items.map(i=>[i.name,i]));
-      const local=new Map(call("index").items.map(i=>[i.name,i]));
+      const local=new Map((await call("index")).items.map(i=>[i.name,i]));
       // Follow an unambiguous same-folder rename on either side.
       for(const [name,hash] of previous){
         const a=local.get(name),b=remote.get(name);
@@ -69,14 +115,19 @@
         const candidates=[...changed.values()].filter(i=>i.hash===hash&&!previous.has(i.name)&&!other.has(i.name)&&parent(i.name)===parent(name));
         if(candidates.length!==1||[...previous.values()].filter(h=>h===hash).length!==1)continue;
         const next=candidates[0].name;
-        if(a)call("rename",{name,new:next,hash});
-        else await api("renameSync",{name,new:next,hash});
+        if(a)await call("rename",{name,new:next,hash});
+        else await transfer("renameSync",{name,new:next,hash});
         other.delete(name);other.set(next,candidates[0]);previous.delete(name);previous.set(next,hash);
       }
       let conflicts=0;
-      for(const name of new Set([...local.keys(),...remote.keys()])){
+      const pending=items.filter(i=>i.ticket).map(i=>i.name);
+      for(const name of new Set([...pending,...local.keys(),...remote.keys()])){
         const a=local.get(name),b=remote.get(name),base=previous.get(name);
-        if(a&&b&&a.hash===b.hash){previous.set(name,a.hash);continue}
+        if(a&&b&&a.hash===b.hash){
+          previous.set(name,a.hash);
+          await acknowledge(b);
+          continue;
+        }
         if(!b||a&&b.hash===base){
           previous.set(name,await upload(a,name,b?.hash||"",true));
         }else{
@@ -87,6 +138,8 @@
           }
           await download(b,a?.hash||"",true);
           previous.set(name,b.hash);
+          localStorage.setItem(slot,JSON.stringify([...previous]));
+          await acknowledge(b);
         }
         localStorage.setItem(slot,JSON.stringify([...previous]));
       }
@@ -99,14 +152,49 @@
     localStorage.setItem("voxelFolderKey",pairing);
     return sync();
   };
-  if(native)setInterval(()=>{if(Date.now()>next&&!document.hidden){next=Date.now()+12000;sync()}},2000);
+  if(native){
+    // Normal durum yanıtı yeni bir gönderim içeriyorsa 12 saniyelik taramayı bekleme.
+    window.voxelTransferState=version=>{
+      if(!paired()||busy||!autoAllowed())return;
+      version=version||"";
+      const first=lastVersion===null,changed=version!==lastVersion;
+      lastVersion=version;
+      if(first||changed&&version){
+        next=Date.now()+12000;
+        return sync();
+      }
+    };
+    window.voxelResume=()=>{lastVersion=null;next=0};
+    window.voxelDisconnected=()=>{lastVersion=null;native.disconnected?.()};
+    window.voxelBackground=async()=>{
+      if(!paired()||busy||checking||!autoAllowed()||native.backgroundEnabled?.()===false)return;
+      checking=true;
+      try{
+        if(!state){await refresh();return}
+        const peer=pairing;
+        const {version}=await api("pending");
+        if(version&&paired()&&pairing===peer)await sync();
+      }catch(err){label(err.message)}
+      finally{checking=false}
+    };
+    setInterval(()=>{if(!document.hidden&&Date.now()>next&&paired()&&!busy&&autoAllowed()){
+      next=Date.now()+12000;sync();
+    }},2000);
+  }
   async function show(){
     const parts=[status];
     status.textContent=summary;
     if(native){
-      parts.push(btn("Eşitleme klasörü seç",()=>call("choose"),"primary"),btn("Şimdi eşitle",sync),
+      if(native.backgroundEnabled){
+        const enabled=native.backgroundEnabled();
+        parts.push(btn("Arka planda otomatik al · "+(enabled?"Açık":"Kapalı"),()=>{
+          native.setBackground(!enabled);return show();
+        }),node("p","Otomatik eşitleme yalnız sınırsız Wi-Fi ağında çalışır. Mobil veride yalnız elle başlattığın aktarımlar yapılır."));
+      }
+      parts.push(btn("Eşitleme klasörü seç",()=>busy?toast("Aktarım sürüyor."):call("choose"),"primary"),btn(autoAllowed()?"Şimdi eşitle":"Mobil veriyle eşitle",()=>sync(true)),
         node("p","Bu klasördeki dosyalar iki yönde kopyalanır. Silinenler diğer cihazdan geri gelir. Yalnızca Voxel’e ayırdığın klasörü seç."));
-    }else{
+    }
+    {
       const picker=node("input");picker.type="file";picker.multiple=true;picker.hidden=true;
       picker.onchange=()=>run(async()=>{
         for(const file of picker.files){
@@ -122,8 +210,8 @@
     const {items}=await api("manifest");
     if(!status.isConnected)return;
     for(const item of items){
-      body.append(btn(item.name+" · "+Math.ceil(item.size/1024)+" KB",
-        ()=>native?sync():run(()=>download(item)),"entry"));
+      body.append(btn("↓ "+item.name+" · "+Math.ceil(item.size/1024)+" KB",
+        ()=>run(()=>download(item,"",!!native,!!native)),"entry"));
     }
   }
   on("wire",show);

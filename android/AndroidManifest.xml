@@ -1,8 +1,14 @@
-<manifest xmlns:android="http://schemas.android.com/apk/res/android" package="tr.voxel.mobile" android:versionCode="1" android:versionName="1.0">
+<manifest xmlns:android="http://schemas.android.com/apk/res/android" package="tr.voxel.mobile" android:versionCode="8" android:versionName="1.7">
     <uses-sdk android:minSdkVersion="28" android:targetSdkVersion="35" />
     <uses-permission android:name="android.permission.INTERNET"/>
     <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE"/>
+    <uses-permission android:name="android.permission.CHANGE_NETWORK_STATE"/>
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE"/>
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_CONNECTED_DEVICE"/>
+    <uses-permission android:name="android.permission.POST_NOTIFICATIONS"/>
     <application android:icon="@drawable/voxel" android:allowBackup="false" android:usesCleartextTraffic="false" android:label="Voxel" android:theme="@android:style/Theme.Material.NoActionBar">
+        <service android:name=".Main$LinkService" android:foregroundServiceType="connectedDevice"
+                 android:exported="false" android:stopWithTask="true"/>
         <activity android:name=".Main" android:exported="true" android:launchMode="singleTop"
           android:windowSoftInputMode="adjustResize" android:configChanges="orientation|screenSize|keyboardHidden">
             <intent-filter>
