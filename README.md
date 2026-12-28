@@ -1,6 +1,6 @@
 # Voxel Android
 
-Android istemcisi, Voxel çalışan bilgisayara bağlanır. Sohbet, belge ekleme, dosya aktarımı ve seçili klasörün iki yönlü eşitlenmesi desteklenir. PC uygulamasının sürüm notları da bu depoda tutulur.
+Android istemcisi, Voxel çalışan bilgisayara bağlanır. Sohbet, belge ekleme, dosya aktarımı ve seçili klasörün iki yönlü eşitlenmesi desteklenir. Masaüstü kaynakları [voxelai-main](https://github.com/l3thus/voxelai-main) deposundadır. Önceki PC sürüm notları bu depoda korunur.
 
 **[Android 1.7 APK’yı indir](https://github.com/l3thus/voxelai/raw/refs/heads/main/surumler/v1.7.0/Voxel-v1.7.0.apk)** · [Tüm sürümler ve değişiklikler](CHANGELOG.md) · [SHA-256 listesi](surumler/SHA256SUMS)
 
